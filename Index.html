@@ -1,0 +1,349 @@
+import React, { useMemo, useState } from "react";
+import { motion } from "framer-motion";
+
+// -------------------------------------------------------------
+// ?????? ????? ????? ???? ????????? (ABG)
+// ??????? ???????? 每 ???????? ????????? ?????? ??????????
+// ????? ???: ?. ???? ????
+// -------------------------------------------------------------
+
+export default function ABGAnalyzer() {
+  const [inputs, setInputs] = useState({
+    pH: "",
+    PaCO2: "",
+    HCO3: "",
+    Na: "",
+    Cl: "",
+    albumin: "",
+    PaO2: "",
+    FiO2: "21", // %
+    SaO2: "",
+    lactate: "",
+    age: "",
+  });
+
+  const num = (v) => {
+    const n = parseFloat(String(v).replace(",", "."));
+    return isFinite(n) ? n : NaN;
+  };
+
+  const isFilled = (...keys) => keys.every((k) => !Number.isNaN(num(inputs[k])));
+
+  // ???????? ????????
+  const result = useMemo(() => {
+    const pH = num(inputs.pH);
+    const PaCO2 = num(inputs.PaCO2); // mmHg
+    const HCO3 = num(inputs.HCO3); // mEq/L
+    const Na = num(inputs.Na);
+    const Cl = num(inputs.Cl);
+    const albumin = num(inputs.albumin); // g/dL
+    const PaO2 = num(inputs.PaO2); // mmHg
+    const FiO2pct = num(inputs.FiO2); // %
+    const SaO2 = num(inputs.SaO2);
+    const lactate = num(inputs.lactate);
+    const age = num(inputs.age);
+
+    const out = { notes: [], lines: [], chips: [], warnings: [] };
+
+    // Validations
+    if (!isFinite(pH) || pH <= 6.8 || pH >= 7.8) {
+      if (!Number.isNaN(pH)) out.warnings.push("pH value seems out of physiologic range (6.8每7.8). Please verify.");
+    }
+
+    // Anion Gap
+    let AG: number | undefined = undefined;
+    let AGcorr: number | undefined = undefined;
+    if (!Number.isNaN(Na) && !Number.isNaN(Cl) && !Number.isNaN(HCO3)) {
+      AG = Na - (Cl + HCO3);
+      if (!Number.isNaN(albumin)) {
+        const deltaAlb = 4 - albumin; // g/dL
+        AGcorr = AG + 2.5 * deltaAlb;
+      } else {
+        AGcorr = AG;
+      }
+    }
+
+    // Primary disorder
+    let primary = "Undetermined";
+    let details: string[] = [];
+
+    if (!Number.isNaN(pH) && !Number.isNaN(PaCO2) && !Number.isNaN(HCO3)) {
+      const acidemia = pH < 7.35;
+      const alkalemia = pH > 7.45;
+
+      // Decide primary based on direction of change
+      if (acidemia) {
+        if (PaCO2 > 45 && HCO3 >= 22) primary = "Primary respiratory acidosis";
+        else if (HCO3 < 22 && PaCO2 <= 45) primary = "Primary metabolic acidosis";
+        else if (PaCO2 > 45 && HCO3 < 22) primary = "Mixed metabolic and respiratory acidosis";
+        else primary = "Acidemia 每 indeterminate primary driver";
+      } else if (alkalemia) {
+        if (PaCO2 < 35 && HCO3 <= 26) primary = "Primary respiratory alkalosis";
+        else if (HCO3 > 26 && PaCO2 >= 35) primary = "Primary metabolic alkalosis";
+        else if (PaCO2 < 35 && HCO3 > 26) primary = "Mixed metabolic and respiratory alkalosis";
+        else primary = "Alkalemia 每 indeterminate primary driver";
+      } else {
+        // near-normal pH but abnormal values ↙ mixed disorder likely
+        if (PaCO2 > 45 && HCO3 > 26) primary = "Compensated respiratory acidosis (near-normal pH)";
+        else if (PaCO2 < 35 && HCO3 < 22) primary = "Compensated respiratory alkalosis (near-normal pH)";
+        else if (HCO3 < 22 && PaCO2 < 35) primary = "Mixed metabolic acidosis and respiratory alkalosis";
+        else if (HCO3 > 26 && PaCO2 > 45) primary = "Mixed metabolic alkalosis and respiratory acidosis";
+        else primary = "Near-normal pH with unclear primary process";
+      }
+
+      // Compensation checks
+      const within = (x: number, lo: number, hi: number) => x >= lo && x <= hi;
+      const round1 = (x: number) => Math.round(x * 10) / 10;
+
+      // Metabolic acidosis ↙ Winter's formula
+      if (primary.includes("metabolic acidosis")) {
+        const expectedPaCO2 = 1.5 * HCO3 + 8;
+        const lo = expectedPaCO2 - 2;
+        const hi = expectedPaCO2 + 2;
+        if (within(PaCO2, lo, hi)) details.push(`Compensation appropriate (Winter's): expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+        else if (PaCO2 > hi) details.push(`Inadequate respiratory compensation (superimposed respiratory acidosis): expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+        else details.push(`Excess respiratory compensation (superimposed respiratory alkalosis): expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+
+        // Delta gap if AG elevated
+        if (isFinite(AGcorr!)) {
+          const AGref = 12;
+          const deltaAG = AGcorr! - AGref;
+          if (deltaAG > 0) {
+            const deltaHCO3 = 24 - HCO3;
+            const deltaDelta = deltaAG - deltaHCO3;
+            if (deltaDelta > 6) details.push("Concomitant metabolic alkalosis suggested by 忖-忖 > +6.");
+            else if (deltaDelta < -6) details.push("Concomitant non每anion gap metabolic acidosis suggested by 忖-忖 < ?6.");
+            else details.push("忖-忖 consistent with isolated high每anion gap metabolic acidosis.");
+          }
+        }
+      }
+
+      // Metabolic alkalosis
+      if (primary.includes("metabolic alkalosis")) {
+        const expectedPaCO2 = 0.7 * HCO3 + 20;
+        const lo = expectedPaCO2 - 5;
+        const hi = expectedPaCO2 + 5;
+        if (within(PaCO2, lo, hi)) details.push(`Compensation appropriate: expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+        else if (PaCO2 > hi) details.push(`Excess respiratory compensation (superimposed respiratory acidosis): expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+        else details.push(`Inadequate compensation (superimposed respiratory alkalosis): expected PaCO? ${round1(lo)}每${round1(hi)} mmHg.`);
+      }
+
+      // Respiratory disorders 每 determine acute vs chronic by closeness of HCO3 to expected
+      if (primary.includes("respiratory acidosis") && !primary.includes("Mixed")) {
+        const dCO2 = PaCO2 - 40;
+        const expAcute = 24 + (dCO2 / 10) * 1;
+        const expChronic = 24 + (dCO2 / 10) * 3.5;
+        const diffA = Math.abs(HCO3 - expAcute);
+        const diffC = Math.abs(HCO3 - expChronic);
+        if (diffA <= 2 && diffA <= diffC) details.push("Pattern favors **acute** respiratory acidosis.");
+        else if (diffC <= 2 && diffC < diffA) details.push("Pattern favors **chronic** respiratory acidosis.");
+        else details.push("Compensation is atypical 每 consider mixed disorder.");
+        details.push(`Expected HCO?? acute ＞ ${round1(expAcute)}, chronic ＞ ${round1(expChronic)} mEq/L.`);
+      }
+
+      if (primary.includes("respiratory alkalosis") && !primary.includes("Mixed")) {
+        const dCO2 = 40 - PaCO2;
+        const expAcute = 24 - (dCO2 / 10) * 2;
+        const expChronic = 24 - (dCO2 / 10) * 4;
+        const diffA = Math.abs(HCO3 - expAcute);
+        const diffC = Math.abs(HCO3 - expChronic);
+        if (diffA <= 2 && diffA <= diffC) details.push("Pattern favors **acute** respiratory alkalosis.");
+        else if (diffC <= 2 && diffC < diffA) details.push("Pattern favors **chronic** respiratory alkalosis.");
+        else details.push("Compensation is atypical 每 consider mixed disorder.");
+        details.push(`Expected HCO?? acute ＞ ${round1(expAcute)}, chronic ＞ ${round1(expChronic)} mEq/L.`);
+      }
+    }
+
+    // Oxygenation metrics
+    if (!Number.isNaN(PaO2) && !Number.isNaN(FiO2pct)) {
+      const FiO2 = FiO2pct / 100; // fraction
+      const PFratio = PaO2 / (FiO2 || 0.21);
+      out.lines.push(`Oxygenation: PaO?/FiO? = ${Math.round(PFratio)}.`);
+      if (FiO2pct <= 21 && PaO2 < 80) out.lines.push("Hypoxemia on room air.");
+      if (PFratio < 100) out.lines.push("Severely reduced oxygenation (P/F < 100).");
+      else if (PFratio < 200) out.lines.push("Moderately reduced oxygenation (P/F 100每199).");
+      else if (PFratio < 300) out.lines.push("Mildly reduced oxygenation (P/F 200每299).");
+      else out.lines.push("Oxygenation within acceptable range.");
+    }
+
+    if (isFinite(AG!)) {
+      out.lines.push(`Anion gap (uncorrected): ${AG!.toFixed(1)} mEq/L${!Number.isNaN(albumin) ? `; albumin = ${albumin} g/dL` : ""}.`);
+    }
+    if (isFinite(AGcorr!)) {
+      out.lines.push(`Corrected anion gap: ${AGcorr!.toFixed(1)} mEq/L.`);
+      if (AGcorr! > 12) out.chips.push("High anion gap");
+      else out.chips.push("Normal anion gap");
+    }
+
+    // Assemble English diagnosis
+    if (primary !== "Undetermined") {
+      out.lines.unshift(`Primary diagnosis: ${primary}.`);
+    }
+
+    // Helpful notes
+    if (!Number.isNaN(lactate)) out.notes.push(`Lactate provided: ${lactate} mmol/L.`);
+    if (!Number.isNaN(SaO2)) out.notes.push(`SaO? provided: ${SaO2}%`);
+    if (!Number.isNaN(age)) out.notes.push(`Age provided: ${age} years.`);
+
+    return out;
+  }, [inputs]);
+
+  const fields: Array<{ key: keyof typeof inputs; label: string; unit?: string; placeholder?: string }>
+    = [
+      { key: "pH", label: "pH" },
+      { key: "PaCO2", label: "PaCO? (mmHg)", placeholder: "40" },
+      { key: "HCO3", label: "HCO?? (mEq/L)", placeholder: "24" },
+      { key: "Na", label: "???????? Na (mEq/L)", placeholder: "140" },
+      { key: "Cl", label: "???????? Cl (mEq/L)", placeholder: "104" },
+      { key: "albumin", label: "????????? (g/dL)", placeholder: "4" },
+      { key: "PaO2", label: "PaO? (mmHg)", placeholder: "90" },
+      { key: "FiO2", label: "FiO? (%)", placeholder: "21" },
+      { key: "SaO2", label: "?????? ???????? SaO? (%)", placeholder: "97" },
+      { key: "lactate", label: "???????? (mmol/L)", placeholder: "1.0" },
+      { key: "age", label: "????? (????????)", placeholder: "40" },
+    ];
+
+  const set = (k: keyof typeof inputs, v: string) => setInputs((s) => ({ ...s, [k]: v }));
+  const reset = () => setInputs({ pH: "", PaCO2: "", HCO3: "", Na: "", Cl: "", albumin: "", PaO2: "", FiO2: "21", SaO2: "", lactate: "", age: "" });
+
+  return (
+    <div className="min-h-screen w-full bg-gradient-to-br from-sky-50 via-white to-emerald-50 text-gray-900">
+      <header className="sticky top-0 z-10 backdrop-blur bg-white/60 border-b">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-sky-400 to-emerald-400 shadow-inner" />
+            <div>
+              <h1 className="font-extrabold text-2xl">?????? ????? ????? ???? ????????? (ABG)</h1>
+              <p className="text-sm text-gray-600">????: <span className="font-semibold">?. ???? ????</span></p>
+            </div>
+          </div>
+          <div className="text-xs text-gray-500">???????? ????????? ?????? ??????????</div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* ????? ???????? */}
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4 }}
+          className="bg-white/80 backdrop-blur rounded-2xl shadow-sm border p-4 lg:p-6"
+        >
+          <h2 className="font-bold text-lg mb-4">???? ?????? ???????</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {fields.map((f) => (
+              <label key={String(f.key)} className="flex flex-col gap-1">
+                <span className="text-sm text-gray-700">{f.label}</span>
+                <input
+                  inputMode="decimal"
+                  value={inputs[f.key]}
+                  onChange={(e) => set(f.key, e.target.value)}
+                  placeholder={f.placeholder}
+                  className="w-full rounded-xl border px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-white/70"
+                />
+              </label>
+            ))}
+          </div>
+          <div className="mt-4 flex gap-3">
+            <button onClick={reset} className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200">???</button>
+          </div>
+
+          <div className="mt-6 text-xs text-gray-600 leading-6">
+            <p>??????? ?????:</p>
+            <ul className="list-disc ps-5">
+              <li>??? FiO? ????? ????? ????? (????: 21 ?????? ??????? 40 ????? ??????? 40%).</li>
+              <li>????? ???? ???????? ?? ????? ????????? ??? ?????.</li>
+              <li>??????? ???????? (???????????) ???? ??? ?????? ????? ???????? ??????? ????????.</li>
+            </ul>
+          </div>
+        </motion.section>
+
+        {/* ??????? */}
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.1, duration: 0.4 }}
+          className="bg-white/90 backdrop-blur rounded-2xl shadow-sm border p-4 lg:p-6"
+        >
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-bold text-lg">English Diagnostic Output</h2>
+            <div className="flex gap-2">
+              {result.chips.map((c, i) => (
+                <span key={i} className="text-xs px-2 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">{c}</span>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {result.lines.length === 0 ? (
+              <p className="text-gray-500">Enter values to generate the report＃</p>
+            ) : (
+              result.lines.map((l, i) => (
+                <div key={i} className="p-3 rounded-xl border bg-gradient-to-r from-sky-50 to-emerald-50">
+                  {l}
+                </div>
+              ))
+            )}
+          </div>
+
+          {result.warnings.length > 0 && (
+            <div className="mt-4 p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-sm">
+              <strong>Warnings:</strong>
+              <ul className="list-disc ps-5">
+                {result.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.notes.length > 0 && (
+            <div className="mt-4 text-xs text-gray-600">
+              <strong>Notes:</strong>
+              <ul className="list-disc ps-5">
+                {result.notes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </motion.section>
+      </main>
+
+      <footer className="max-w-6xl mx-auto px-4 pb-10">
+        <div className="mt-6 grid sm:grid-cols-2 gap-4">
+          <InfoCard
+            title="??? ???? ?????????"
+            items={[
+              "???? ???????? ???????: ????/???? 每 ????? ?? ????.",
+              "????? ?? ??????? ???????? ????? ???????? (Winter ???????).",
+              "???? ???? ???????? ?? ????? ????????? ??????? 忖-忖.",
+              "????? ??????? ??? ???? PaO?/FiO? ????? ??? ????????.",
+            ]}
+          />
+          <InfoCard
+            title="????? ?????"
+            items={[
+              "??? ?????? ??????? ??? ???? ?? ??????? ??????? ??????.",
+              "???? ?? ????? ?????? ?????? ??? ??????.",
+            ]}
+          />
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+function InfoCard({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div className="rounded-2xl border bg-white/70 p-5">
+      <h3 className="font-semibold mb-2">{title}</h3>
+      <ul className="list-disc ps-5 text-sm text-gray-700 space-y-1">
+        {items.map((x, i) => (
+          <li key={i}>{x}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
